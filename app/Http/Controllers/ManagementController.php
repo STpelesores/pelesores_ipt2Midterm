@@ -1,11 +1,13 @@
 <?php
 
+
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\Account;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use App\Mail\TransactionCreated;
 
 class ManagementController extends Controller
 {
@@ -18,20 +20,44 @@ class ManagementController extends Controller
         ]);
     }
 
+    /**
+     * Generate receipts for accounts (queues a receipt email for each account's latest transaction)
+     */
     public function generateAllSOAs()
     {
         $accounts = $this->getAccountsForSOA();
 
         foreach ($accounts as $account) {
+            Log::info("Preparing receipt for Account ID: {$account->id}, Account Number: {$account->account_number}");
 
-            Log::info("Generating SOA for Account ID: {$account->id}, Account Number: {$account->account_number}");
+            // get the latest transaction for the account
+            $transaction = $account->transactions()->latest()->first();
 
-            $mail = new \App\Mail\StatementOfAccountMail($account);
-            Mail::to($account->customer->email)->queue($mail);
+            if (! $transaction) {
+                Log::info("No transactions found for Account ID: {$account->id}, skipping.");
+                continue;
+            }
 
+            $customer = $account->customer;
+            if (! $customer || empty($customer->email) || ! filter_var($customer->email, FILTER_VALIDATE_EMAIL)) {
+                Log::warning("Invalid or missing customer email for Account ID: {$account->id}");
+                continue;
+            }
+
+            try {
+                // queue the receipt email using your TransactionCreated mailable
+                Mail::to($customer->email)->queue(new TransactionCreated($transaction, $customer));
+                Log::info("Queued receipt email for Account ID: {$account->id}, Transaction ID: {$transaction->id}");
+            } catch (\Throwable $e) {
+                Log::error('Failed to queue receipt email', [
+                    'account_id' => $account->id,
+                    'transaction_id' => $transaction->id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
-        return redirect()->route('soa.index')->with('status', 'All SOAs have been generated successfully.');
+        return redirect()->route('soa.index')->with('status', 'All receipts have been queued (check logs for details).');
     }
 
     private function getAccountsForSOA()
